@@ -105,11 +105,12 @@ fun VoucherScreen(
     }
 
     val filteredVouchers = remember(uiState.vouchers, uiState.statusFilter, searchQuery) {
+        val trimmedQuery = searchQuery.trim()
         uiState.vouchers.filter { v ->
-            val matchesSearch = searchQuery.isBlank() ||
-                    v.code.contains(searchQuery, ignoreCase = true) ||
-                    (v.packageName?.contains(searchQuery, ignoreCase = true) == true) ||
-                    (v.macAddress?.contains(searchQuery, ignoreCase = true) == true)
+            val matchesSearch = trimmedQuery.isBlank() ||
+                    v.code.contains(trimmedQuery, ignoreCase = true) ||
+                    (v.packageName?.contains(trimmedQuery, ignoreCase = true) == true) ||
+                    (v.macAddress?.contains(trimmedQuery, ignoreCase = true) == true)
 
             val matchesStatus = when (uiState.statusFilter) {
                 "Active" -> v.computedStatus.equals("Active", ignoreCase = true)
@@ -137,7 +138,7 @@ fun VoucherScreen(
         }
     }
 
-    LaunchedEffect(shouldLoadMore) {
+    LaunchedEffect(shouldLoadMore, uiState.isLoading, uiState.isLoadingMore, uiState.hasMore) {
         if (shouldLoadMore && !uiState.isLoading && !uiState.isLoadingMore && uiState.hasMore) {
             viewModel.loadMore()
         }
@@ -223,7 +224,7 @@ fun VoucherScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(filteredVouchers, key = { it.id }) { voucher ->
+                    items(filteredVouchers, key = { it.uniqueKey }) { voucher ->
                         val pkg = uiState.packages.find { it.id == voucher.packageId || it.name == voucher.packageName }
                         VoucherItemCard(
                             voucher = voucher,

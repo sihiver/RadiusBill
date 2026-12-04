@@ -26,6 +26,12 @@ data class Voucher(
     @SerializedName("mac_address") val macAddress: String? = null,
     @SerializedName("created_at") val createdAt: String? = null
 ) {
+    val isFromLogs: Boolean
+        get() = !expiredAt.isNullOrBlank() || !expireReason.isNullOrBlank()
+
+    val uniqueKey: String
+        get() = "${if (isFromLogs) "log" else "v"}_${id}_${code}"
+
     val usedBytes: Long
         get() = when (val b = rawUsedBytes) {
             is Number -> b.toLong()

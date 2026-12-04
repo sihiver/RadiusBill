@@ -11,6 +11,7 @@ import com.radiusbill.app.data.model.Voucher
 import com.radiusbill.app.util.ThermalPrinterManager
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -145,10 +146,10 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                 val (newVouchers, total) = fetchVouchersFromApi(page = page, filter = filter, query = query)
 
                 val updatedList = if (page == 1) {
-                    newVouchers
+                    newVouchers.distinctBy { it.uniqueKey }
                 } else {
-                    val existingIds = _uiState.value.vouchers.map { it.id }.toSet()
-                    _uiState.value.vouchers + newVouchers.filter { it.id !in existingIds }
+                    val existingKeys = _uiState.value.vouchers.map { it.uniqueKey }.toSet()
+                    _uiState.value.vouchers + newVouchers.filter { it.uniqueKey !in existingKeys }
                 }
 
                 val hasMoreItems = newVouchers.size >= pageSize && updatedList.size < total
@@ -189,6 +190,34 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: Exception) {
                 val fallback = apiService.getVouchers(page = page, limit = pageSize, status = "Expired", query = query)
                 Pair(fallback.data ?: emptyList(), fallback.pagination?.total ?: 0)
+            }
+        } else if (filter == "All" && !query.isNullOrBlank()) {
+            coroutineScope {
+                val activeDeferred = async {
+                    runCatching {
+                        apiService.getVouchers(page = page, limit = pageSize, status = null, query = query)
+                    }
+                }
+                val logsDeferred = async {
+                    runCatching {
+                        apiService.getVoucherLogs(page = page, limit = pageSize, query = query)
+                    }
+                }
+                val activeResult = activeDeferred.await()
+                val logsResult = logsDeferred.await()
+
+                if (activeResult.isFailure && logsResult.isFailure) {
+                    throw activeResult.exceptionOrNull() ?: logsResult.exceptionOrNull()!!
+                }
+
+                val activeRes = activeResult.getOrNull()
+                val logsRes = logsResult.getOrNull()
+                val activeList = activeRes?.data ?: emptyList()
+                val logsList = logsRes?.data ?: emptyList()
+                val activeTotal = activeRes?.pagination?.total ?: activeList.size
+                val logsTotal = logsRes?.pagination?.total ?: logsList.size
+
+                Pair(activeList + logsList, activeTotal + logsTotal)
             }
         } else {
             val statusParam = if (filter == "All") null else filter
