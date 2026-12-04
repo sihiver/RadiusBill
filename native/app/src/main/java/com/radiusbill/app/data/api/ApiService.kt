@@ -25,6 +25,9 @@ interface ApiService {
         @Query("q") query: String? = null
     ): ApiResponse<List<Voucher>>
 
+    @GET("vouchers/sessions/{code}")
+    suspend fun getVoucherSessions(@Path("code") code: String): ApiResponse<List<VoucherSession>>
+
     @POST("vouchers/generate")
     suspend fun generateVouchers(@Body request: GenerateVoucherRequest): ApiResponse<Any>
 

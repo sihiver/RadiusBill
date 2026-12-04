@@ -144,6 +144,21 @@ fun VoucherScreen(
         }
     }
 
+    val selectedVoucher = uiState.selectedVoucher
+    if (selectedVoucher != null) {
+        val selectedPkg = uiState.packages.find {
+            it.id == selectedVoucher.packageId || it.name == selectedVoucher.packageName
+        }
+        VoucherDetailScreen(
+            voucher = selectedVoucher,
+            pkg = selectedPkg,
+            sessions = uiState.voucherSessions,
+            isLoadingSessions = uiState.isLoadingSessions,
+            onBack = { viewModel.closeVoucherDetail() }
+        )
+        return
+    }
+
     Scaffold(
         floatingActionButton = {
             FloatingActionButton(
@@ -229,6 +244,7 @@ fun VoucherScreen(
                         VoucherItemCard(
                             voucher = voucher,
                             pkg = pkg,
+                            onDetail = { viewModel.openVoucherDetail(voucher) },
                             onEdit = { voucherToEditMac = voucher },
                             onShare = {
                                 val message = buildString {
@@ -315,6 +331,7 @@ fun VoucherScreen(
 fun VoucherItemCard(
     voucher: Voucher,
     pkg: PackageItem?,
+    onDetail: () -> Unit,
     onEdit: () -> Unit,
     onShare: () -> Unit,
     onPrint: () -> Unit
@@ -340,7 +357,11 @@ fun VoucherItemCard(
                     text = voucher.code,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = PrimaryIndigo,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onDetail() }
+                        .padding(vertical = 2.dp, horizontal = 2.dp)
                 )
                 StatusBadge(status = voucher.computedStatus)
             }

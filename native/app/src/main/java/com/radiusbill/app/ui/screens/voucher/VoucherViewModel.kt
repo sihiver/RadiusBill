@@ -8,6 +8,7 @@ import com.radiusbill.app.data.model.GenerateVoucherRequest
 import com.radiusbill.app.data.model.PackageItem
 import com.radiusbill.app.data.model.UpdateVoucherRequest
 import com.radiusbill.app.data.model.Voucher
+import com.radiusbill.app.data.model.VoucherSession
 import com.radiusbill.app.util.ThermalPrinterManager
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -30,6 +31,9 @@ data class VoucherUiState(
     val statusFilter: String = "All", // "All", "Active", "Unused", "Expired"
     val searchQuery: String = "",
     val isPrinting: Boolean = false,
+    val selectedVoucher: Voucher? = null,
+    val voucherSessions: List<VoucherSession> = emptyList(),
+    val isLoadingSessions: Boolean = false,
     val message: String? = null,
     val errorMessage: String? = null
 )
@@ -45,6 +49,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
     private val pageSize = 25
     private var loadJob: Job? = null
     private var searchJob: Job? = null
+    private var sessionsJob: Job? = null
 
     init {
         loadInitialData()
@@ -279,6 +284,38 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
         }
+    }
+
+    fun openVoucherDetail(voucher: Voucher) {
+        _uiState.value = _uiState.value.copy(
+            selectedVoucher = voucher,
+            voucherSessions = emptyList(),
+            isLoadingSessions = true
+        )
+        sessionsJob?.cancel()
+        sessionsJob = viewModelScope.launch {
+            try {
+                val res = apiService.getVoucherSessions(voucher.code)
+                _uiState.value = _uiState.value.copy(
+                    voucherSessions = res.data ?: emptyList(),
+                    isLoadingSessions = false
+                )
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    voucherSessions = emptyList(),
+                    isLoadingSessions = false
+                )
+            }
+        }
+    }
+
+    fun closeVoucherDetail() {
+        sessionsJob?.cancel()
+        _uiState.value = _uiState.value.copy(
+            selectedVoucher = null,
+            voucherSessions = emptyList(),
+            isLoadingSessions = false
+        )
     }
 
     fun clearMessage() {
