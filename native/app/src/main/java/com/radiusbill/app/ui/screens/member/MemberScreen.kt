@@ -12,13 +12,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -31,6 +31,7 @@ import com.radiusbill.app.ui.components.*
 import com.radiusbill.app.ui.theme.*
 import com.radiusbill.app.util.Formatters
 import com.radiusbill.app.util.PrintUtils
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -48,19 +49,11 @@ fun MemberScreen(
     var memberToDelete by remember { mutableStateOf<Member?>(null) }
     var memberToExtend by remember { mutableStateOf<Member?>(null) }
 
-    val pullToRefreshState = rememberPullToRefreshState()
-
-    if (pullToRefreshState.isRefreshing) {
-        LaunchedEffect(true) {
-            viewModel.refresh()
-        }
-    }
-
-    LaunchedEffect(uiState.isRefreshing) {
-        if (!uiState.isRefreshing) {
-            pullToRefreshState.endRefresh()
-        }
-    }
+    val (pullToRefreshState, refreshContentAlpha) = rememberAppPullToRefresh(
+        isRefreshingFlow = viewModel.uiState.map { it.isRefreshing },
+        isRefreshing = uiState.isRefreshing,
+        onRefresh = { viewModel.refresh() }
+    )
 
     LaunchedEffect(uiState.message) {
         uiState.message?.let {
@@ -146,6 +139,7 @@ fun MemberScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
+                .clipToBounds()
                 .nestedScroll(pullToRefreshState.nestedScrollConnection)
         ) {
             if (uiState.isLoading && !uiState.isRefreshing) {
@@ -161,7 +155,9 @@ fun MemberScreen(
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = refreshContentAlpha },
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -204,11 +200,9 @@ fun MemberScreen(
                 }
             }
 
-            PullToRefreshContainer(
-                state = pullToRefreshState,
-                modifier = Modifier.align(Alignment.TopCenter),
-                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                contentColor = MaterialTheme.colorScheme.primary
+            AppPullToRefreshOverlay(
+                pullToRefreshState = pullToRefreshState,
+                isRefreshing = uiState.isRefreshing
             )
         }
     }

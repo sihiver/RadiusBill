@@ -12,27 +12,29 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.radiusbill.app.data.model.RevenueItem
+import com.radiusbill.app.ui.components.AppPullToRefreshOverlay
 import com.radiusbill.app.ui.components.EmptyState
 import com.radiusbill.app.ui.components.LoadingState
+import com.radiusbill.app.ui.components.rememberAppPullToRefresh
 import com.radiusbill.app.ui.theme.*
 import com.radiusbill.app.util.Formatters
+import kotlinx.coroutines.flow.map
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -41,19 +43,11 @@ fun ReportScreen(
     viewModel: ReportViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
-    val pullToRefreshState = rememberPullToRefreshState()
-
-    if (pullToRefreshState.isRefreshing) {
-        LaunchedEffect(true) {
-            viewModel.refresh()
-        }
-    }
-
-    LaunchedEffect(uiState.isRefreshing) {
-        if (!uiState.isRefreshing) {
-            pullToRefreshState.endRefresh()
-        }
-    }
+    val (pullToRefreshState, refreshContentAlpha) = rememberAppPullToRefresh(
+        isRefreshingFlow = viewModel.uiState.map { it.isRefreshing },
+        isRefreshing = uiState.isRefreshing,
+        onRefresh = { viewModel.refresh() }
+    )
 
     val filteredRevenue = remember(uiState.revenueData, searchQuery) {
         uiState.revenueData.filter { item ->
@@ -67,12 +61,14 @@ fun ReportScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .clipToBounds()
             .nestedScroll(pullToRefreshState.nestedScrollConnection)
     ) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
+                .background(MaterialTheme.colorScheme.background)
+                .graphicsLayer { alpha = refreshContentAlpha },
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -310,11 +306,9 @@ fun ReportScreen(
         }
     }
 
-    PullToRefreshContainer(
-        state = pullToRefreshState,
-        modifier = Modifier.align(Alignment.TopCenter),
-        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-        contentColor = MaterialTheme.colorScheme.primary
+    AppPullToRefreshOverlay(
+        pullToRefreshState = pullToRefreshState,
+        isRefreshing = uiState.isRefreshing
     )
 }
 }

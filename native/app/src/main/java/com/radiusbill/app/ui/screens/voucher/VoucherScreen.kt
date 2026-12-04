@@ -17,13 +17,13 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -32,13 +32,16 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.radiusbill.app.data.model.PackageItem
 import com.radiusbill.app.data.model.Voucher
+import com.radiusbill.app.ui.components.AppPullToRefreshOverlay
 import com.radiusbill.app.ui.components.EditVoucherMacDialog
 import com.radiusbill.app.ui.components.EmptyState
 import com.radiusbill.app.ui.components.GenerateVouchersDialog
 import com.radiusbill.app.ui.components.LoadingState
 import com.radiusbill.app.ui.components.StatusBadge
+import com.radiusbill.app.ui.components.rememberAppPullToRefresh
 import com.radiusbill.app.ui.theme.*
 import com.radiusbill.app.util.PrintUtils
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -54,19 +57,11 @@ fun VoucherScreen(
     var showGenerateDialog by remember { mutableStateOf(false) }
     var voucherToEditMac by remember { mutableStateOf<Voucher?>(null) }
 
-    val pullToRefreshState = rememberPullToRefreshState()
-
-    if (pullToRefreshState.isRefreshing) {
-        LaunchedEffect(true) {
-            viewModel.refresh()
-        }
-    }
-
-    LaunchedEffect(uiState.isRefreshing) {
-        if (!uiState.isRefreshing) {
-            pullToRefreshState.endRefresh()
-        }
-    }
+    val (pullToRefreshState, refreshContentAlpha) = rememberAppPullToRefresh(
+        isRefreshingFlow = viewModel.uiState.map { it.isRefreshing },
+        isRefreshing = uiState.isRefreshing,
+        onRefresh = { viewModel.refresh() }
+    )
 
     LaunchedEffect(uiState.message) {
         uiState.message?.let {
@@ -219,6 +214,7 @@ fun VoucherScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .clipToBounds()
                     .nestedScroll(pullToRefreshState.nestedScrollConnection)
             ) {
                 if (uiState.isLoading && !uiState.isRefreshing) {
@@ -235,7 +231,9 @@ fun VoucherScreen(
                 } else {
                     LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = refreshContentAlpha },
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -316,11 +314,9 @@ fun VoucherScreen(
                 }
             }
 
-            PullToRefreshContainer(
-                state = pullToRefreshState,
-                modifier = Modifier.align(Alignment.TopCenter),
-                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                contentColor = MaterialTheme.colorScheme.primary
+            AppPullToRefreshOverlay(
+                pullToRefreshState = pullToRefreshState,
+                isRefreshing = uiState.isRefreshing
             )
             }
         }

@@ -1,11 +1,18 @@
 package com.radiusbill.app.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
+import androidx.compose.material3.pulltorefresh.PullToRefreshState
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -15,6 +22,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.radiusbill.app.ui.theme.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 
 @Composable
 fun StatusBadge(status: String) {
@@ -136,4 +146,60 @@ fun LoadingState(message: String = "Memuat data...") {
             )
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun rememberAppPullToRefresh(
+    isRefreshingFlow: Flow<Boolean>,
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit
+): Pair<PullToRefreshState, Float> {
+    val pullToRefreshState = rememberPullToRefreshState()
+
+    LaunchedEffect(pullToRefreshState.isRefreshing) {
+        if (pullToRefreshState.isRefreshing) {
+            val startTime = System.currentTimeMillis()
+            onRefresh()
+            isRefreshingFlow.first { !it }
+            val elapsed = System.currentTimeMillis() - startTime
+            if (elapsed < 500L) {
+                delay(500L - elapsed)
+            }
+            pullToRefreshState.endRefresh()
+        }
+    }
+
+    val contentAlpha by animateFloatAsState(
+        targetValue = if (isRefreshing || pullToRefreshState.isRefreshing) 0.45f else 1f,
+        animationSpec = tween(durationMillis = 200),
+        label = "refreshContentAlpha"
+    )
+
+    return pullToRefreshState to contentAlpha
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BoxScope.AppPullToRefreshOverlay(
+    pullToRefreshState: PullToRefreshState,
+    isRefreshing: Boolean
+) {
+    if (isRefreshing || pullToRefreshState.isRefreshing) {
+        LinearProgressIndicator(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.5.dp)
+                .align(Alignment.TopCenter),
+            color = PrimaryIndigo,
+            trackColor = PrimaryIndigo.copy(alpha = 0.15f)
+        )
+    }
+
+    PullToRefreshContainer(
+        state = pullToRefreshState,
+        modifier = Modifier.align(Alignment.TopCenter),
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = PrimaryIndigo
+    )
 }
