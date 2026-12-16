@@ -78,6 +78,78 @@ export default function ActiveVoucherLog({ packages, vouchers, setVouchers, fetc
   const [newlyGenerated, setNewlyGenerated] = useState([]);
   const [printModalOpen, setPrintModalOpen] = useState(false);
 
+  // Edit voucher modal state (MAC Address & Masa Aktif)
+  const [editingVoucher, setEditingVoucher] = useState(null);
+  const [editMac, setEditMac] = useState('');
+  const [editExpiresAt, setEditExpiresAt] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const toDateTimeLocalValue = (val) => {
+    if (!val) return '';
+    const d = new Date(val);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  const openEditModal = (v) => {
+    setEditingVoucher(v);
+    setEditMac(v.macAddress || '');
+    setEditExpiresAt(toDateTimeLocalValue(v.expiresAtIso || v.expiresAt));
+  };
+
+  const extendEditExpiryByDays = (days) => {
+    const base = editExpiresAt ? new Date(editExpiresAt) : new Date();
+    const start = Number.isNaN(base.getTime()) || base.getTime() < Date.now() ? new Date() : base;
+    start.setDate(start.getDate() + days);
+    setEditExpiresAt(toDateTimeLocalValue(start.toISOString()));
+  };
+
+  const handleSaveEditVoucher = (e) => {
+    e.preventDefault();
+    if (!editingVoucher) return;
+    setSavingEdit(true);
+
+    const payload = {
+      mac_address: editMac.trim() || null,
+      expires_at: editExpiresAt ? new Date(editExpiresAt).toISOString() : null
+    };
+
+    const token = localStorage.getItem('rtrwnet_token');
+    apiFetch(`/api/vouchers/${editingVoucher.id}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+      },
+      body: JSON.stringify(payload)
+    })
+      .then(async res => {
+        const json = await res.json();
+        if (!res.ok || !json.success) {
+          throw new Error(json.message || 'Gagal memperbarui voucher.');
+        }
+        return json;
+      })
+      .then(json => {
+        fetchVouchers();
+        if (selectedVoucher && selectedVoucher.id === editingVoucher.id) {
+          const updatedRow = json.data;
+          setSelectedVoucher(prev => prev ? ({
+            ...prev,
+            macAddress: updatedRow.mac_address || '',
+            expiresAtIso: updatedRow.expires_at || null,
+            expiresAt: updatedRow.expires_at ? new Date(updatedRow.expires_at).getTime() : undefined,
+            validUntil: updatedRow.expires_at ? new Date(updatedRow.expires_at).toLocaleString('id-ID') : '-'
+          }) : null);
+        }
+        addSystemLog('SYSTEM', `Voucher ${editingVoucher.code} diperbarui (MAC/Masa Aktif)`);
+        setEditingVoucher(null);
+      })
+      .catch(err => alert('Error: ' + err.message))
+      .finally(() => setSavingEdit(false));
+  };
+
   const handleGenerate = (e) => {
     e.preventDefault();
     const pkg = packages.find(p => p.id === Number(selectedPkgId)) || hotspotPackages[0];
@@ -461,27 +533,6 @@ export default function ActiveVoucherLog({ packages, vouchers, setVouchers, fetc
     }
   };
 
-  const handleEditMac = (id, currentMac) => {
-    const newMac = window.prompt("Ubah MAC Address Voucher (kosongkan untuk hapus kuncian):", currentMac || "");
-    if (newMac !== null) {
-      apiFetch(`/api/vouchers/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mac_address: newMac || null })
-      })
-        .then(res => res.json())
-        .then(json => {
-          if (json.success) {
-            fetchVouchers();
-            addSystemLog('SYSTEM', `MAC Address voucher ID ${id} diubah menjadi "${newMac}"`);
-          } else {
-            alert(json.message || 'Gagal mengubah MAC Address.');
-          }
-        })
-        .catch(err => alert('Error: ' + err.message));
-    }
-  };
-
   const handleDelete = (id, code) => {
     if (window.confirm(`Hapus voucher ${code} secara permanen dari sistem?`)) {
       const url = String(id).startsWith('log-')
@@ -501,7 +552,98 @@ export default function ActiveVoucherLog({ packages, vouchers, setVouchers, fetc
     }
   };
 
+  const renderEditVoucherModal = () => {
+    if (!editingVoucher) return null;
+    return createPortal(
+      <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-fade-in">
+        <div className="bg-surface-container w-full max-w-md rounded-3xl shadow-xl overflow-hidden animate-slide-up">
+          <div className="p-6 border-b border-outline-variant/30 flex justify-between items-center bg-surface-container-low">
+            <div>
+              <h3 className="text-lg font-semibold text-on-surface flex items-center gap-2">
+                <span className="material-symbols-outlined text-[22px] text-primary">edit_calendar</span>
+                Edit Voucher
+              </h3>
+              <p className="font-mono text-[13px] font-bold text-primary mt-0.5">{editingVoucher.code}</p>
+            </div>
+            <button onClick={() => setEditingVoucher(null)} className="text-on-surface-variant hover:text-on-surface p-1 rounded-full hover:bg-surface-variant/50 transition-colors">
+              <span className="material-symbols-outlined">close</span>
+            </button>
+          </div>
+          <form id="edit-voucher-form" onSubmit={handleSaveEditVoucher} className="p-6 space-y-5">
+            <div>
+              <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5">
+                Masa Aktif (Berlaku Hingga)
+              </label>
+              <input
+                type="datetime-local"
+                value={editExpiresAt}
+                onChange={(e) => setEditExpiresAt(e.target.value)}
+                className="w-full px-4 py-2.5 border border-surface-dim bg-surface-container-lowest text-on-surface rounded-xl text-body-md focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
+              />
+              <div className="flex flex-wrap gap-1.5 mt-2">
+                {[
+                  { label: '+1 Hari', days: 1 },
+                  { label: '+3 Hari', days: 3 },
+                  { label: '+7 Hari', days: 7 },
+                  { label: '+30 Hari', days: 30 },
+                ].map(opt => (
+                  <button
+                    key={opt.days}
+                    type="button"
+                    onClick={() => extendEditExpiryByDays(opt.days)}
+                    className="px-2.5 py-1 text-[11px] font-semibold rounded-lg bg-primary/10 text-primary hover:bg-primary/20 transition-colors"
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setEditExpiresAt('')}
+                  className="px-2.5 py-1 text-[11px] font-semibold rounded-lg bg-surface-container-high text-on-surface-variant hover:bg-surface-variant transition-colors"
+                >
+                  Kosongkan
+                </button>
+              </div>
+              <p className="text-[11px] text-on-surface-variant mt-1.5">
+                Kosongkan jika voucher mengikuti masa aktif paket saat pertama login.
+              </p>
+            </div>
 
+            <div>
+              <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5">
+                MAC Address
+              </label>
+              <input
+                type="text"
+                value={editMac}
+                onChange={(e) => setEditMac(e.target.value)}
+                placeholder="AA:BB:CC:DD:EE:FF (kosongkan untuk hapus kuncian)"
+                className="w-full px-4 py-2.5 border border-surface-dim bg-surface-container-lowest text-on-surface rounded-xl text-body-md font-mono focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
+              />
+            </div>
+          </form>
+          <div className="p-6 border-t border-outline-variant/30 bg-surface-container-low flex justify-end gap-3">
+            <button
+              type="button"
+              onClick={() => setEditingVoucher(null)}
+              className="px-5 py-2.5 rounded-xl font-label-md text-on-surface-variant hover:bg-surface-container-high transition-colors"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              form="edit-voucher-form"
+              disabled={savingEdit}
+              className="bg-primary hover:bg-primary-container disabled:opacity-60 text-on-primary font-label-md px-6 py-2.5 rounded-xl flex items-center gap-2 shadow-sm transition-colors"
+            >
+              <span className="material-symbols-outlined text-[18px]">save</span>
+              {savingEdit ? 'Menyimpan...' : 'Simpan Perubahan'}
+            </button>
+          </div>
+        </div>
+      </div>
+    , document.body);
+  };
 
   if (selectedVoucher) {
     const currentUptime = sessions.reduce((acc, s) => {
@@ -538,6 +680,15 @@ export default function ActiveVoucherLog({ packages, vouchers, setVouchers, fetc
           </div>
           
           <div className="ml-auto flex gap-3">
+            {selectedVoucher.status !== 'Expired' && (
+              <button
+                onClick={() => openEditModal(selectedVoucher)}
+                className="px-4 py-2 bg-primary/10 hover:bg-primary/20 text-primary font-label-md rounded-lg transition-colors flex items-center gap-2 shadow-sm"
+              >
+                <span className="material-symbols-outlined text-[18px]">edit_calendar</span>
+                Edit Masa Aktif
+              </button>
+            )}
             {selectedVoucher.status === 'Active' && (
               <button
                 onClick={() => {
@@ -695,6 +846,7 @@ export default function ActiveVoucherLog({ packages, vouchers, setVouchers, fetc
             
           </div>
         </div>
+        {renderEditVoucherModal()}
       </div>
     );
   }
@@ -933,8 +1085,8 @@ export default function ActiveVoucherLog({ packages, vouchers, setVouchers, fetc
                         )}
                         {v.status !== 'Expired' && (
                           <button
-                            onClick={() => handleEditMac(v.id, v.macAddress)}
-                            title="Edit MAC Address"
+                            onClick={() => openEditModal(v)}
+                            title="Edit MAC & Masa Aktif"
                             className="bg-surface-container hover:bg-surface-container-high text-on-surface-variant font-label-sm p-1.5 rounded transition-colors"
                           >
                             <span className="material-symbols-outlined text-[14px]">edit</span>
@@ -1243,6 +1395,7 @@ export default function ActiveVoucherLog({ packages, vouchers, setVouchers, fetc
         </div>
       </div>
 
+      {renderEditVoucherModal()}
     </div>
   );
 }

@@ -347,6 +347,7 @@ export default function App() {
             usedBytes: formatBytes(v.used_bytes),
             timeLeft: timeLeftStr,
             expiresAt: uiExpiresAt,
+            expiresAtIso: v.expires_at || null,
             validUntil: v.expires_at ? new Date(v.expires_at).toLocaleString('id-ID') : '-',
             createdAt: v.created_at,
             duration: v.duration || '-',

@@ -348,12 +348,28 @@ router.post('/generate', asyncHandler(async (req, res) => {
   });
 }));
 
-// ── PUT /api/vouchers/:id — Update voucher (MAC, status) ─────────────────────
+function formatRadiusExpiration(dateStr) {
+  if (!dateStr) return null;
+  const dObj = new Date(dateStr);
+  if (Number.isNaN(dObj.getTime())) return null;
+  const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const d = dObj.getDate().toString().padStart(2, '0');
+  const m = months[dObj.getMonth()];
+  const y = dObj.getFullYear();
+  const h = dObj.getHours().toString().padStart(2, '0');
+  const min = dObj.getMinutes().toString().padStart(2, '0');
+  const s = dObj.getSeconds().toString().padStart(2, '0');
+  return `${d} ${m} ${y} ${h}:${min}:${s}`;
+}
+
+// ── PUT /api/vouchers/:id — Update voucher (MAC, status, masa aktif) ─────────
 router.put('/:id', asyncHandler(async (req, res) => {
   const schema = Joi.object({
-    mac_address: Joi.string().max(20).allow('', null),
-    status:      Joi.string().valid('Unused', 'Active'),
-    ip_address:  Joi.string().max(20).allow('', null),
+    mac_address:   Joi.string().max(20).allow('', null),
+    status:        Joi.string().valid('Unused', 'Active'),
+    ip_address:    Joi.string().max(20).allow('', null),
+    expires_at:    Joi.date().iso().allow('', null),
+    quota_seconds: Joi.number().integer().min(0).allow(null),
   });
   const { error, value } = schema.validate(req.body);
   if (error) throw error;
@@ -375,8 +391,40 @@ router.put('/:id', asyncHandler(async (req, res) => {
   );
   if (!result.rows[0]) throw createError(404, 'Voucher tidak ditemukan');
 
+  const updated = result.rows[0];
+
+  // Re-sync FreeRADIUS attributes if expiry or quota changed
+  if (value.expires_at !== undefined || value.quota_seconds !== undefined) {
+    const pkgRes = await db.query('SELECT * FROM packages WHERE id = $1', [updated.package_id]);
+    const pkg = pkgRes.rows[0];
+    if (pkg) {
+      const groupName = radius.buildGroupName(pkg);
+      const rateLimit = radius.buildRateLimit(pkg);
+      const replyAttrs = {};
+      const checkAttrs = {};
+
+      if (rateLimit) replyAttrs['Mikrotik-Rate-Limit'] = rateLimit;
+      if (updated.expires_at) {
+        const expiration = formatRadiusExpiration(updated.expires_at);
+        if (expiration) checkAttrs['Expiration'] = expiration;
+      } else {
+        const validitySecs = parseTimeToSeconds(pkg.validity);
+        if (validitySecs > 0) checkAttrs['Expire-After'] = validitySecs;
+      }
+      if (updated.quota_seconds && updated.quota_seconds > 0) {
+        checkAttrs['Max-All-Session'] = updated.quota_seconds;
+      }
+
+      try {
+        await radius.syncUserToRadius(updated.code, updated.password, groupName, replyAttrs, checkAttrs);
+      } catch (syncErr) {
+        console.warn(`[VoucherUpdate] syncUserToRadius failed for ${updated.code}:`, syncErr.message);
+      }
+    }
+  }
+
   await cacheDelPattern('vouchers:*');
-  res.json({ success: true, data: result.rows[0], message: 'Voucher diperbarui' });
+  res.json({ success: true, data: updated, message: 'Voucher diperbarui' });
 }));
 
 // ── DELETE /api/vouchers/bulk — Bulk delete ───────────────────────────────────
