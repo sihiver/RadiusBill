@@ -65,6 +65,7 @@ export const vouchersApi = {
   list:       (params)   => get('/vouchers', params),
   stats:      ()         => get('/vouchers/stats'),
   get:        (id)       => get(`/vouchers/${id}`),
+  create:     (data)     => post('/vouchers', data),
   generate:   (data)     => post('/vouchers/generate', data),
   update:     (id, data) => put(`/vouchers/${id}`, data),
   delete:     (id)       => del(`/vouchers/${id}`),

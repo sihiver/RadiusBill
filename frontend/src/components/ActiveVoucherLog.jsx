@@ -18,6 +18,9 @@ export default function ActiveVoucherLog({ packages, vouchers, setVouchers, fetc
   const [prefix, setPrefix] = useState('DV');
   const [format, setFormat] = useState('same');
   const [macBinding, setMacBinding] = useState(true);
+  const [createMode, setCreateMode] = useState('generate'); // 'generate' | 'manual'
+  const [manualCode, setManualCode] = useState('');
+  const [manualPassword, setManualPassword] = useState('');
 
   const [generatorOpen, setGeneratorOpen] = useState(false);
   const [newlyGenerated, setNewlyGenerated] = useState([]);
@@ -31,17 +34,32 @@ export default function ActiveVoucherLog({ packages, vouchers, setVouchers, fetc
       return;
     }
 
-    const payload = {
-      package_id: Number(selectedPkgId || pkg.id),
-      quantity: Number(quantity),
-      prefix,
-      code_length: Number(codeLength),
-      format,
-      mac_binding: macBinding
-    };
+    const isManual = createMode === 'manual';
+    const trimmedCode = manualCode.trim();
+    if (isManual && trimmedCode.length < 2) {
+      alert("Kode voucher minimal 2 karakter.");
+      return;
+    }
+
+    const endpoint = isManual ? '/api/vouchers' : '/api/vouchers/generate';
+    const payload = isManual
+      ? {
+          package_id: Number(selectedPkgId || pkg.id),
+          code: trimmedCode,
+          password: manualPassword.trim() || undefined,
+          mac_binding: macBinding
+        }
+      : {
+          package_id: Number(selectedPkgId || pkg.id),
+          quantity: Number(quantity),
+          prefix,
+          code_length: Number(codeLength),
+          format,
+          mac_binding: macBinding
+        };
 
     const token = localStorage.getItem('rtrwnet_token');
-    apiFetch('/api/vouchers/generate', {
+    apiFetch(endpoint, {
       method: 'POST',
       headers: { 
         'Content-Type': 'application/json',
@@ -51,8 +69,8 @@ export default function ActiveVoucherLog({ packages, vouchers, setVouchers, fetc
     })
       .then(async res => {
         const json = await res.json();
-        if (res.status === 400 || res.status === 401 || !json.success) {
-          throw new Error(json.message || 'Gagal men-generate voucher.');
+        if (!res.ok || !json.success) {
+          throw new Error(json.message || (isManual ? 'Gagal membuat voucher.' : 'Gagal men-generate voucher.'));
         }
         return json;
       })
@@ -76,8 +94,18 @@ export default function ActiveVoucherLog({ packages, vouchers, setVouchers, fetc
         setNewlyGenerated(mapped);
         fetchVouchers();
         if (fetchUserMe) fetchUserMe();
-        addSystemLog('SYSTEM', `Membuat ${quantity} Voucher baru untuk Paket "${pkg.name}"`);
-        
+        addSystemLog(
+          'SYSTEM',
+          isManual
+            ? `Membuat Voucher manual "${trimmedCode}" untuk Paket "${pkg.name}"`
+            : `Membuat ${quantity} Voucher baru untuk Paket "${pkg.name}"`
+        );
+
+        if (isManual) {
+          setManualCode('');
+          setManualPassword('');
+        }
+
         // Open print modal, close generator modal
         setGeneratorOpen(false);
         setPrintModalOpen(true);
@@ -946,6 +974,31 @@ export default function ActiveVoucherLog({ packages, vouchers, setVouchers, fetc
             </div>
             <div className="p-6 max-h-[70vh] overflow-y-auto">
               <form id="generator-form" onSubmit={handleGenerate} className="space-y-5">
+                <div className="grid grid-cols-2 gap-2 p-1 bg-surface-container-low rounded-xl border border-surface-dim">
+                  <button
+                    type="button"
+                    onClick={() => setCreateMode('generate')}
+                    className={`py-2 px-3 rounded-lg text-label-md font-semibold transition-colors ${
+                      createMode === 'generate'
+                        ? 'bg-primary text-on-primary shadow-sm'
+                        : 'text-on-surface-variant hover:text-on-surface'
+                    }`}
+                  >
+                    Generate Otomatis
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCreateMode('manual')}
+                    className={`py-2 px-3 rounded-lg text-label-md font-semibold transition-colors ${
+                      createMode === 'manual'
+                        ? 'bg-primary text-on-primary shadow-sm'
+                        : 'text-on-surface-variant hover:text-on-surface'
+                    }`}
+                  >
+                    Input Manual
+                  </button>
+                </div>
+
                 <div>
                   <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5">Pilih Paket Hotspot</label>
                   <select 
@@ -962,41 +1015,69 @@ export default function ActiveVoucherLog({ packages, vouchers, setVouchers, fetc
                   </select>
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5">Jumlah Voucher</label>
-                    <input 
-                      type="number" 
-                      min="1" 
-                      max="500" 
-                      value={quantity}
-                      onChange={(e) => setQuantity(Number(e.target.value))}
-                      className="w-full px-4 py-2.5 border border-surface-dim bg-surface-container-lowest text-on-surface rounded-xl text-body-md focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
-                    />
+                {createMode === 'manual' ? (
+                  <div className="space-y-4">
+                    <div>
+                      <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5">Kode Voucher (Username)</label>
+                      <input
+                        type="text"
+                        required
+                        value={manualCode}
+                        onChange={(e) => setManualCode(e.target.value)}
+                        placeholder="e.g. TAMU-01 atau KODEBEBAS"
+                        className="w-full px-4 py-2.5 border border-surface-dim bg-surface-container-lowest text-on-surface rounded-xl text-body-md font-mono focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5">Password (Opsional)</label>
+                      <input
+                        type="text"
+                        value={manualPassword}
+                        onChange={(e) => setManualPassword(e.target.value)}
+                        placeholder="Kosongkan jika sama dengan kode voucher"
+                        className="w-full px-4 py-2.5 border border-surface-dim bg-surface-container-lowest text-on-surface rounded-xl text-body-md font-mono focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5">Panjang Kode</label>
-                    <input 
-                      type="number" 
-                      min="4" 
-                      max="12" 
-                      value={codeLength}
-                      onChange={(e) => setCodeLength(Number(e.target.value))}
-                      className="w-full px-4 py-2.5 border border-surface-dim bg-surface-container-lowest text-on-surface rounded-xl text-body-md focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
-                    />
-                  </div>
-                </div>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5">Jumlah Voucher</label>
+                        <input 
+                          type="number" 
+                          min="1" 
+                          max="500" 
+                          value={quantity}
+                          onChange={(e) => setQuantity(Number(e.target.value))}
+                          className="w-full px-4 py-2.5 border border-surface-dim bg-surface-container-lowest text-on-surface rounded-xl text-body-md focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5">Panjang Kode</label>
+                        <input 
+                          type="number" 
+                          min="4" 
+                          max="12" 
+                          value={codeLength}
+                          onChange={(e) => setCodeLength(Number(e.target.value))}
+                          className="w-full px-4 py-2.5 border border-surface-dim bg-surface-container-lowest text-on-surface rounded-xl text-body-md focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
+                        />
+                      </div>
+                    </div>
 
-                <div>
-                  <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5">Prefix Kode (Awalan)</label>
-                  <input 
-                    type="text" 
-                    value={prefix}
-                    onChange={(e) => setPrefix(e.target.value)}
-                    placeholder="e.g. HOT-"
-                    className="w-full px-4 py-2.5 border border-surface-dim bg-surface-container-lowest text-on-surface rounded-xl text-body-md focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
-                  />
-                </div>
+                    <div>
+                      <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5">Prefix Kode (Awalan)</label>
+                      <input 
+                        type="text" 
+                        value={prefix}
+                        onChange={(e) => setPrefix(e.target.value)}
+                        placeholder="e.g. HOT-"
+                        className="w-full px-4 py-2.5 border border-surface-dim bg-surface-container-lowest text-on-surface rounded-xl text-body-md focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
+                      />
+                    </div>
+                  </>
+                )}
 
                 <div>
                   <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5">Pengaturan Keamanan</label>
@@ -1030,8 +1111,10 @@ export default function ActiveVoucherLog({ packages, vouchers, setVouchers, fetc
                 form="generator-form"
                 className="bg-primary hover:bg-primary-container text-on-primary font-label-md px-6 py-2.5 rounded-xl flex items-center justify-center gap-2 shadow-sm transition-colors"
               >
-                <span className="material-symbols-outlined text-[20px]">generating_tokens</span>
-                Generate {quantity} Voucher
+                <span className="material-symbols-outlined text-[20px]">
+                  {createMode === 'manual' ? 'add_card' : 'generating_tokens'}
+                </span>
+                {createMode === 'manual' ? 'Buat Voucher Manual' : `Generate ${quantity} Voucher`}
               </button>
             </div>
           </div>

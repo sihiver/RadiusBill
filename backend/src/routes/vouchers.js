@@ -116,6 +116,145 @@ router.get('/:id', asyncHandler(async (req, res) => {
   res.json({ success: true, data: result.rows[0] });
 }));
 
+// Util: parse Mikrotik/legacy duration or validity string into seconds (0 = unlimited)
+function parseTimeToSeconds(str) {
+  if (!str || str.toLowerCase() === 'unlimited') return 0;
+
+  let totalSeconds = 0;
+  const regex = /(\d+)\s*([wdhms])(?!\w)/gi;
+  let match;
+  let matchedMikrotik = false;
+
+  while ((match = regex.exec(str)) !== null) {
+    matchedMikrotik = true;
+    const val = parseInt(match[1], 10);
+    const unit = match[2].toLowerCase();
+    if (unit === 'w') totalSeconds += val * 7 * 86400;
+    else if (unit === 'd') totalSeconds += val * 86400;
+    else if (unit === 'h') totalSeconds += val * 3600;
+    else if (unit === 'm') totalSeconds += val * 60;
+    else if (unit === 's') totalSeconds += val;
+  }
+
+  if (matchedMikrotik) return totalSeconds;
+
+  const oldMatch = str.match(/(\d+)\s*(Hari|Jam|Menit|Minggu|Bulan)/i);
+  if (!oldMatch) return 0;
+  const [, num, oldUnit] = oldMatch;
+  const n = parseInt(num, 10);
+  if (/menit/i.test(oldUnit))  return n * 60;
+  if (/jam/i.test(oldUnit))    return n * 3600;
+  if (/minggu/i.test(oldUnit)) return n * 7 * 86400;
+  if (/bulan/i.test(oldUnit))  return n * 30 * 86400;
+  return n * 86400; // Hari
+}
+
+// Util: sync one or more vouchers to FreeRADIUS with single retry
+async function syncVouchersToRadius(pkg, vouchers) {
+  const groupName    = radius.buildGroupName(pkg);
+  const rateLimit    = radius.buildRateLimit(pkg);
+  const quotaSecs    = parseTimeToSeconds(pkg.duration);
+  const validitySecs = parseTimeToSeconds(pkg.validity);
+
+  for (const v of vouchers) {
+    const replyAttrs = {};
+    const checkAttrs = {};
+
+    if (rateLimit) replyAttrs['Mikrotik-Rate-Limit'] = rateLimit;
+    if (validitySecs > 0) checkAttrs['Expire-After'] = validitySecs;
+    if (quotaSecs > 0) checkAttrs['Max-All-Session'] = quotaSecs;
+
+    try {
+      await radius.syncUserToRadius(v.code, v.password, groupName, replyAttrs, checkAttrs);
+    } catch (syncErr) {
+      console.warn(`[VoucherSync] syncUserToRadius failed for ${v.code}, retrying once:`, syncErr.message);
+      try {
+        await radius.syncUserToRadius(v.code, v.password, groupName, replyAttrs, checkAttrs);
+      } catch (retryErr) {
+        console.error(`[VoucherSync] Retry also failed for ${v.code}:`, retryErr.message);
+      }
+    }
+  }
+}
+
+// Util: deduct reseller balance inside an open DB transaction
+async function deductResellerBalance(client, user, pkg, quantity) {
+  if (!user || user.role !== 'reseller') return;
+  const unitCost = pkg.cost_price > 0 ? pkg.cost_price : pkg.price;
+  const totalCost = unitCost * quantity;
+  const userRes = await client.query('SELECT balance FROM users WHERE id = $1', [user.id]);
+  if (!userRes.rows[0]) throw createError(404, 'User tidak valid');
+  const balance = Number(userRes.rows[0].balance);
+  if (balance < totalCost) {
+    throw createError(400, `Saldo tidak cukup. Total: Rp ${totalCost.toLocaleString('id-ID')}, Saldo Anda: Rp ${balance.toLocaleString('id-ID')}`);
+  }
+  await client.query('UPDATE users SET balance = balance - $1 WHERE id = $2', [totalCost, user.id]);
+}
+
+// ── POST /api/vouchers — Create single manual voucher ─────────────────────────
+router.post('/', asyncHandler(async (req, res) => {
+  const schema = Joi.object({
+    package_id:  Joi.number().integer().required(),
+    code:        Joi.string().trim().min(2).max(64).required(),
+    password:    Joi.string().trim().allow('', null).max(64).optional(),
+    mac_binding: Joi.boolean().default(true),
+    mac_address: Joi.string().trim().allow('', null).max(32).optional(),
+  });
+
+  const { error, value } = schema.validate(req.body);
+  if (error) throw error;
+
+  const pkgRes = await db.query('SELECT * FROM packages WHERE id = $1 AND is_active = TRUE', [value.package_id]);
+  if (!pkgRes.rows[0]) throw createError(404, 'Paket tidak ditemukan');
+  const pkg = pkgRes.rows[0];
+
+  const code = value.code.trim();
+  const password = value.password && value.password.trim() ? value.password.trim() : code;
+  const macAddress = value.mac_address && value.mac_address.trim() ? value.mac_address.trim() : null;
+  const quotaSecs = parseTimeToSeconds(pkg.duration);
+
+  const client = await db.getClient();
+  let created;
+
+  try {
+    await client.query('BEGIN');
+
+    const existCheck = await client.query(
+      'SELECT 1 FROM vouchers WHERE code = $1 UNION ALL SELECT 1 FROM voucher_logs WHERE code = $1 LIMIT 1',
+      [code]
+    );
+    if (existCheck.rows.length > 0) {
+      throw createError(409, `Kode voucher "${code}" sudah ada di sistem`);
+    }
+
+    await deductResellerBalance(client, req.user, pkg, 1);
+
+    const vRes = await client.query(`
+      INSERT INTO vouchers (code, password, package_id, package_name, price, status, mac_binding, mac_address, expires_at, quota_seconds, created_by)
+      VALUES ($1, $2, $3, $4, $5, 'Unused', $6, $7, NULL, $8, $9)
+      RETURNING *
+    `, [code, password, pkg.id, pkg.name, pkg.price, value.mac_binding, macAddress, quotaSecs, req.user ? req.user.username : 'admin']);
+
+    created = vRes.rows[0];
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  await syncVouchersToRadius(pkg, [created]);
+  await cacheDelPattern('vouchers:*');
+  await cacheDelPattern('stats:*');
+
+  res.status(201).json({
+    success: true,
+    data: [created],
+    message: `Voucher "${created.code}" berhasil dibuat`,
+  });
+}));
+
 // ── POST /api/vouchers/generate — Generate batch vouchers ────────────────────
 router.post('/generate', asyncHandler(async (req, res) => {
   const schema = Joi.object({
@@ -135,95 +274,15 @@ router.post('/generate', asyncHandler(async (req, res) => {
   if (!pkgRes.rows[0]) throw createError(404, 'Paket tidak ditemukan');
   const pkg = pkgRes.rows[0];
 
-  // Calculate validity in seconds for Expire-After
-  function parseValiditySeconds(validity) {
-    if (!validity || validity.toLowerCase() === 'unlimited') return 0;
-    
-    let totalSeconds = 0;
-    const regex = /(\d+)\s*([wdhms])(?!\w)/gi;
-    let match;
-    let matchedMikrotik = false;
-    
-    while ((match = regex.exec(validity)) !== null) {
-      matchedMikrotik = true;
-      const val = parseInt(match[1]);
-      const unit = match[2].toLowerCase();
-      if (unit === 'w') totalSeconds += val * 7 * 86400;
-      else if (unit === 'd') totalSeconds += val * 86400;
-      else if (unit === 'h') totalSeconds += val * 3600;
-      else if (unit === 'm') totalSeconds += val * 60;
-      else if (unit === 's') totalSeconds += val;
-    }
-    
-    if (matchedMikrotik) return totalSeconds;
-    
-    // Fallback to old format
-    const oldMatch = validity.match(/(\d+)\s*(Hari|Jam|Menit|Minggu|Bulan)/i);
-    if (!oldMatch) return 0;
-    const [, num, oldUnit] = oldMatch;
-    const n = parseInt(num);
-    if (/menit/i.test(oldUnit))  return n * 60;
-    if (/jam/i.test(oldUnit))    return n * 3600;
-    if (/minggu/i.test(oldUnit)) return n * 7 * 86400;
-    if (/bulan/i.test(oldUnit))  return n * 30 * 86400;
-    return n * 86400; // Hari
-  }
-
-  // Calculate quota_seconds from duration string (e.g. "12h" -> 43200)
-  function parseDuration(duration) {
-    if (!duration || duration.toLowerCase() === 'unlimited') return 0;
-    
-    let totalSeconds = 0;
-    const regex = /(\d+)\s*([wdhms])(?!\w)/gi;
-    let match;
-    let matchedMikrotik = false;
-    
-    while ((match = regex.exec(duration)) !== null) {
-      matchedMikrotik = true;
-      const val = parseInt(match[1]);
-      const unit = match[2].toLowerCase();
-      if (unit === 'w') totalSeconds += val * 7 * 86400;
-      else if (unit === 'd') totalSeconds += val * 86400;
-      else if (unit === 'h') totalSeconds += val * 3600;
-      else if (unit === 'm') totalSeconds += val * 60;
-      else if (unit === 's') totalSeconds += val;
-    }
-    
-    if (matchedMikrotik) return totalSeconds;
-    
-    // Fallback to old format
-    const oldMatch = duration.match(/(\d+)\s*(Hari|Jam|Menit|Minggu|Bulan)/i);
-    if (!oldMatch) return 0;
-    const [, num, unit] = oldMatch;
-    const n = parseInt(num);
-    if (/menit/i.test(unit)) return n * 60;
-    if (/jam/i.test(unit))   return n * 3600;
-    if (/hari/i.test(unit))  return n * 86400;
-    if (/minggu/i.test(unit)) return n * 7 * 86400;
-    if (/bulan/i.test(unit))  return n * 30 * 86400;
-    
-    return 0;
-  }
-
   const client = await db.getClient();
   const generated = [];
 
   try {
     await client.query('BEGIN');
 
-    if (req.user && req.user.role === 'reseller') {
-      const unitCost = pkg.cost_price > 0 ? pkg.cost_price : pkg.price;
-      const totalCost = unitCost * value.quantity;
-      const userRes = await client.query('SELECT balance FROM users WHERE id = $1', [req.user.id]);
-      if (!userRes.rows[0]) throw createError(404, 'User tidak valid');
-      const balance = Number(userRes.rows[0].balance);
-      if (balance < totalCost) {
-        throw createError(400, `Saldo tidak cukup. Total: Rp ${totalCost.toLocaleString('id-ID')}, Saldo Anda: Rp ${balance.toLocaleString('id-ID')}`);
-      }
-      await client.query('UPDATE users SET balance = balance - $1 WHERE id = $2', [totalCost, req.user.id]);
-    }
+    await deductResellerBalance(client, req.user, pkg, value.quantity);
 
-    const quotaSecs = parseDuration(pkg.duration);
+    const quotaSecs = parseTimeToSeconds(pkg.duration);
 
     // Track codes generated within this batch to avoid intra-batch duplicates
     const usedCodesInBatch = new Set();
@@ -277,40 +336,7 @@ router.post('/generate', asyncHandler(async (req, res) => {
   }
 
   // Sync all generated vouchers to FreeRADIUS radcheck
-  const groupName  = radius.buildGroupName(pkg);
-  const rateLimit  = radius.buildRateLimit(pkg);
-  const quotaSecs  = parseDuration(pkg.duration);
-  const validitySecs = parseValiditySeconds(pkg.validity);
-  
-  for (const v of generated) {
-    const replyAttrs = {};
-    const checkAttrs = {};
-
-    if (rateLimit) {
-      replyAttrs['Mikrotik-Rate-Limit'] = rateLimit;
-    }
-
-    if (validitySecs > 0) {
-      checkAttrs['Expire-After'] = validitySecs;
-    }
-
-    if (quotaSecs > 0) {
-      checkAttrs['Max-All-Session'] = quotaSecs;
-    }
-
-    // Retry once on transient error so a blip doesn't leave voucher without radcheck
-    try {
-      await radius.syncUserToRadius(v.code, v.password, groupName, replyAttrs, checkAttrs);
-    } catch (syncErr) {
-      console.warn(`[VoucherGen] syncUserToRadius failed for ${v.code}, retrying once:`, syncErr.message);
-      try {
-        await radius.syncUserToRadius(v.code, v.password, groupName, replyAttrs, checkAttrs);
-      } catch (retryErr) {
-        console.error(`[VoucherGen] Retry also failed for ${v.code}:`, retryErr.message);
-        // Do not throw — voucher exists in DB; admin can re-sync via /api/radius/sync
-      }
-    }
-  }
+  await syncVouchersToRadius(pkg, generated);
 
   await cacheDelPattern('vouchers:*');
   await cacheDelPattern('stats:*');
