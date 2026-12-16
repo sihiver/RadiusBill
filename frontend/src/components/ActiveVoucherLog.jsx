@@ -12,6 +12,58 @@ export default function ActiveVoucherLog({ packages, vouchers, setVouchers, fetc
 
   // Generator state
   const hotspotPackages = packages?.filter(p => p.type === 'Hotspot') || [];
+  // Distinct color palettes per package price (12 high-contrast themes)
+  const VOUCHER_PALETTES = [
+    { main: '#14478C', sub: '#1E62C2', light: '#E6F0FA' }, // Blue
+    { main: '#C62828', sub: '#E53935', light: '#FFEBEE' }, // Red
+    { main: '#2E7D32', sub: '#43A047', light: '#E8F5E9' }, // Green
+    { main: '#E65100', sub: '#FB8C00', light: '#FFF3E0' }, // Orange
+    { main: '#4527A0', sub: '#5E35B1', light: '#EDE7F6' }, // Purple
+    { main: '#00695C', sub: '#00897B', light: '#E0F2F1' }, // Teal
+    { main: '#AD1457', sub: '#D81B60', light: '#FCE4EC' }, // Pink
+    { main: '#283593', sub: '#3949AB', light: '#E8EAF6' }, // Indigo
+    { main: '#00838F', sub: '#00ACC1', light: '#E0F7FA' }, // Cyan
+    { main: '#4E342E', sub: '#6D4C41', light: '#EFEBE9' }, // Brown
+    { main: '#558B2F', sub: '#7CB342', light: '#F1F8E9' }, // Olive
+    { main: '#37474F', sub: '#546E7A', light: '#ECEFF1' }, // Slate
+  ];
+
+  const sortedPackagePrices = Array.from(
+    new Set(hotspotPackages.map(p => Number(p.price)).filter(n => !Number.isNaN(n)))
+  ).sort((a, b) => a - b);
+
+  const getVoucherPalette = (item) => {
+    const priceNum = Number(item.price) || 0;
+    const priceIndex = sortedPackagePrices.indexOf(priceNum);
+    if (priceIndex !== -1) {
+      return VOUCHER_PALETTES[priceIndex % VOUCHER_PALETTES.length];
+    }
+    const fallbackIdx = Math.abs(Math.round(priceNum / 1000)) % VOUCHER_PALETTES.length;
+    return VOUCHER_PALETTES[fallbackIdx];
+  };
+
+  const renderVoucherTicketHtml = (item, template, useActiveValidUntil = false) => {
+    const palette = getVoucherPalette(item);
+    let html = template || '';
+    html = html.replace(/\{\{kode\}\}/g, item.code);
+    html = html.replace(/\{\{password\}\}/g, item.password || item.code);
+    html = html.replace(/\{\{paket\}\}/g, item.package);
+    html = html.replace(/\{\{harga\}\}/g, 'Rp ' + Number(item.price || 0).toLocaleString('id-ID'));
+    const masaAktif = useActiveValidUntil && item.status === 'Active' && item.validUntil && item.validUntil !== '-'
+      ? item.validUntil
+      : (item.validity || item.timeLeft || '-');
+    html = html.replace(/\{\{masa_aktif\}\}/g, masaAktif);
+    html = html.replace(/\{\{durasi\}\}/g, item.duration || '-');
+    html = html.replace(/\{\{warna_utama\}\}/g, palette.main);
+    html = html.replace(/\{\{warna_sekunder\}\}/g, palette.sub);
+    html = html.replace(/\{\{warna_muda\}\}/g, palette.light);
+    // Also override default blue hexes in case localStorage has an older hardcoded template
+    html = html.replace(/#14478C/gi, palette.main);
+    html = html.replace(/#1E62C2/gi, palette.sub);
+    html = html.replace(/#E6F0FA/gi, palette.light);
+    return html;
+  };
+
   const [selectedPkgId, setSelectedPkgId] = useState(hotspotPackages[0]?.id || '');
   const [quantity, setQuantity] = useState(100);
   const [codeLength, setCodeLength] = useState(4);
@@ -1161,35 +1213,7 @@ export default function ActiveVoucherLog({ packages, vouchers, setVouchers, fetc
           <div className="hidden print:block w-full text-black font-sans" style={{ WebkitPrintColorAdjust: 'exact', printColorAdjust: 'exact' }}>
             <div id="printable-voucher-items-new" className="flex flex-wrap gap-4 justify-center">
               {newlyGenerated.map((item, idx) => {
-                const palettes = [
-                  { main: '#14478C', sub: '#1E62C2', light: '#E6F0FA' },
-                  { main: '#C62828', sub: '#E53935', light: '#FFEBEE' },
-                  { main: '#2E7D32', sub: '#43A047', light: '#E8F5E9' },
-                  { main: '#F57F17', sub: '#FBC02D', light: '#FFFDE7' },
-                  { main: '#4527A0', sub: '#5E35B1', light: '#EDE7F6' },
-                  { main: '#00695C', sub: '#00897B', light: '#E0F2F1' },
-                  { main: '#AD1457', sub: '#D81B60', light: '#FCE4EC' },
-                ];
-                let hash = 0;
-                for (let i = 0; i < item.package.length; i++) {
-                  hash = item.package.charCodeAt(i) + ((hash << 5) - hash);
-                }
-                const colorIndex = Math.abs(hash) % palettes.length;
-                const palette = palettes[colorIndex];
-
-                let html = voucherTemplate || defaultTemplate || '';
-                html = html.replace(/\{\{kode\}\}/g, item.code);
-                html = html.replace(/\{\{password\}\}/g, item.password);
-                html = html.replace(/\{\{paket\}\}/g, item.package);
-                html = html.replace(/\{\{harga\}\}/g, 'Rp ' + item.price.toLocaleString('id-ID'));
-                const masaAktif = item.validity || item.timeLeft || '-';
-                html = html.replace(/\{\{masa_aktif\}\}/g, masaAktif);
-                html = html.replace(/\{\{durasi\}\}/g, item.duration || '-');
-                
-                html = html.replace(/\{\{warna_utama\}\}/g, palette.main);
-                html = html.replace(/\{\{warna_sekunder\}\}/g, palette.sub);
-                html = html.replace(/\{\{warna_muda\}\}/g, palette.light);
-                
+                const html = renderVoucherTicketHtml(item, voucherTemplate || defaultTemplate, false);
                 return (
                   <div key={idx} className="border-2 border-dashed border-slate-500 rounded-2xl overflow-hidden" dangerouslySetInnerHTML={{ __html: html }} style={{ pageBreakInside: 'avoid' }} />
                 );
@@ -1206,38 +1230,7 @@ export default function ActiveVoucherLog({ packages, vouchers, setVouchers, fetc
         </h2>
         <div id="printable-voucher-items-log" className="flex flex-wrap gap-4 justify-center">
           {vouchers.filter(v => selectedIds.has(v.id)).map((item, idx) => {
-            // Determine colors dynamically based on package or price
-            const palettes = [
-              { main: '#14478C', sub: '#1E62C2', light: '#E6F0FA' }, // Blue
-              { main: '#C62828', sub: '#E53935', light: '#FFEBEE' }, // Red
-              { main: '#2E7D32', sub: '#43A047', light: '#E8F5E9' }, // Green
-              { main: '#F57F17', sub: '#FBC02D', light: '#FFFDE7' }, // Yellow/Orange
-              { main: '#4527A0', sub: '#5E35B1', light: '#EDE7F6' }, // Purple
-              { main: '#00695C', sub: '#00897B', light: '#E0F2F1' }, // Teal
-              { main: '#AD1457', sub: '#D81B60', light: '#FCE4EC' }, // Pink
-            ];
-            // Hash the package name or use price to pick a consistent color
-            let hash = 0;
-            for (let i = 0; i < item.package.length; i++) {
-              hash = item.package.charCodeAt(i) + ((hash << 5) - hash);
-            }
-            const colorIndex = Math.abs(hash) % palettes.length;
-            const palette = palettes[colorIndex];
-
-            let html = voucherTemplate || '';
-            html = html.replace(/\{\{kode\}\}/g, item.code);
-            html = html.replace(/\{\{password\}\}/g, item.password || item.code);
-            html = html.replace(/\{\{paket\}\}/g, item.package);
-            html = html.replace(/\{\{harga\}\}/g, 'Rp ' + item.price.toLocaleString('id-ID'));
-            const masaAktif = (item.status === 'Active' && item.validUntil && item.validUntil !== '-') ? item.validUntil : (item.validity || item.timeLeft || '-');
-            html = html.replace(/\{\{masa_aktif\}\}/g, masaAktif);
-            html = html.replace(/\{\{durasi\}\}/g, item.duration || '-');
-            
-            // Apply dynamic colors
-            html = html.replace(/\{\{warna_utama\}\}/g, palette.main);
-            html = html.replace(/\{\{warna_sekunder\}\}/g, palette.sub);
-            html = html.replace(/\{\{warna_muda\}\}/g, palette.light);
-            
+            const html = renderVoucherTicketHtml(item, voucherTemplate, true);
             return (
               <div 
                 key={idx} 
