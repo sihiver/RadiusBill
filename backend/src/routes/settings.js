@@ -470,7 +470,7 @@ router.post('/restore-sql', asyncHandler(async (req, res) => {
   const dbPort = parseInt(process.env.DB_PORT || '5432', 10);
   const dbName = process.env.DB_NAME || 'radius';
   const dbUser = process.env.DB_USER || 'radius';
-  const dbPassword = process.env.DB_PASSWORD || '';
+  const dbPassword = process.env.DB_PASSWORD || 'radpass';
 
   if (!/^[a-zA-Z0-9_]+$/.test(dbName) || !/^[a-zA-Z0-9_]+$/.test(dbUser)) {
     return res.status(500).json({

@@ -40,6 +40,9 @@ export default function SystemSettings({ addNotification, voucherTemplate, setVo
 
   const [restoreFile, setRestoreFile] = useState(null);
   const [isRestoring, setIsRestoring] = useState(false);
+  const [restoreProgress, setRestoreProgress] = useState(0);
+  const [restoreStatusText, setRestoreStatusText] = useState('');
+  const [restoreError, setRestoreError] = useState('');
 
   // Load from backend on mount
   useEffect(() => {
@@ -238,28 +241,81 @@ export default function SystemSettings({ addNotification, voucherTemplate, setVo
 
     if (isGzip) {
       setIsRestoring(true);
+      setRestoreProgress(0);
+      setRestoreError('');
+      setRestoreStatusText('Mengunggah file backup ke server...');
       addNotification('Sedang mengunggah & memulihkan file .sql.gz ke server...', 'info');
-      apiFetch('/api/settings/restore-sql', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/gzip' },
-        body: restoreFile
-      })
-      .then(res => res.json())
-      .then(json => {
-        if (json.success) {
-          addNotification('Restore database (.sql.gz) berhasil! Mengatur ulang halaman...', 'success');
-          setTimeout(() => {
-            window.location.reload();
-          }, 2000);
-        } else {
-          addNotification('Restore gagal: ' + (json.message || 'Terjadi kesalahan'), 'error');
+
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/settings/restore-sql', true);
+      const token = localStorage.getItem('rtrwnet_token');
+      if (token) {
+        xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      }
+      xhr.setRequestHeader('Content-Type', 'application/gzip');
+      xhr.timeout = 5 * 60 * 1000;
+
+      xhr.upload.onprogress = (evt) => {
+        if (evt.lengthComputable && evt.total > 0) {
+          const pct = Math.min(99, Math.round((evt.loaded / evt.total) * 100));
+          setRestoreProgress(pct);
+          setRestoreStatusText(`Mengunggah file... (${pct}%)`);
+        }
+      };
+
+      xhr.upload.onload = () => {
+        setRestoreProgress(100);
+        setRestoreStatusText('Upload selesai. Mengekstrak & memulihkan database di PostgreSQL...');
+      };
+
+      xhr.onload = () => {
+        if (xhr.status === 401) {
+          localStorage.removeItem('rtrwnet_token');
+          window.location.reload();
+          return;
+        }
+        try {
+          const json = JSON.parse(xhr.responseText || '{}');
+          if (xhr.status >= 200 && xhr.status < 300 && json.success) {
+            setRestoreProgress(100);
+            setRestoreStatusText('Restore database berhasil! Memuat ulang halaman...');
+            addNotification('Restore database (.sql.gz) berhasil! Mengatur ulang halaman...', 'success');
+            setTimeout(() => {
+              window.location.reload();
+            }, 2000);
+          } else {
+            const msg = json.message || `Server error (${xhr.status})`;
+            setRestoreError(msg);
+            setRestoreStatusText('');
+            addNotification('Restore gagal: ' + msg, 'error');
+            setIsRestoring(false);
+          }
+        } catch (parseErr) {
+          const msg = `Respons server tidak valid (${xhr.status})`;
+          setRestoreError(msg);
+          setRestoreStatusText('');
+          addNotification('Restore gagal: ' + msg, 'error');
           setIsRestoring(false);
         }
-      })
-      .catch(err => {
-        addNotification('Restore gagal: ' + err.message, 'error');
+      };
+
+      xhr.onerror = () => {
+        const msg = 'Koneksi ke server terputus saat proses restore.';
+        setRestoreError(msg);
+        setRestoreStatusText('');
+        addNotification('Restore gagal: ' + msg, 'error');
         setIsRestoring(false);
-      });
+      };
+
+      xhr.ontimeout = () => {
+        const msg = 'Proses restore melebihi batas waktu 5 menit.';
+        setRestoreError(msg);
+        setRestoreStatusText('');
+        addNotification('Restore gagal: ' + msg, 'error');
+        setIsRestoring(false);
+      };
+
+      xhr.send(restoreFile);
       return;
     }
 
@@ -764,6 +820,35 @@ export default function SystemSettings({ addNotification, voucherTemplate, setVo
                         {isRestoring ? 'Memulihkan...' : 'Mulai Restore'}
                       </button>
                     </div>
+
+                    {(isRestoring || restoreStatusText || restoreError) && (
+                      <div className="pt-2 space-y-2">
+                        {restoreStatusText && (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-[12px]">
+                              <span className="text-on-surface font-medium flex items-center gap-2">
+                                {isRestoring && (
+                                  <span className="inline-block w-3.5 h-3.5 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+                                )}
+                                {restoreStatusText}
+                              </span>
+                              <span className="font-mono font-semibold text-primary">{restoreProgress}%</span>
+                            </div>
+                            <div className="w-full h-2 bg-surface-variant rounded-full overflow-hidden">
+                              <div
+                                className="h-full bg-primary transition-all duration-300 rounded-full"
+                                style={{ width: `${restoreProgress}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
+                        {restoreError && (
+                          <div className="p-3 rounded-lg bg-error-container text-on-error-container text-[12px] font-medium">
+                            {restoreError}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* Prune Section */}
