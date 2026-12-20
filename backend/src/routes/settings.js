@@ -204,6 +204,328 @@ router.post('/restore', asyncHandler(async (req, res) => {
   }
 }));
 
+// POST /api/settings/restore-sql — Restore PostgreSQL dari file .sql.gz / .gz
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const zlib = require('zlib');
+const readline = require('readline');
+const { spawn } = require('child_process');
+
+const MAX_SQL_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB (terkompresi)
+const MAX_SQL_EXPANDED_BYTES = 500 * 1024 * 1024; // 500 MB (setelah ekstrak)
+const SQL_RESTORE_TIMEOUT_MS = 5 * 60 * 1000; // 5 menit
+let isSqlRestoreRunning = false;
+
+function receiveRawUpload(req, destPath, maxBytes) {
+  return new Promise((resolve, reject) => {
+    let totalBytes = 0;
+    let settled = false;
+    const out = fs.createWriteStream(destPath, { mode: 0o600 });
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      req.unpipe(out);
+      out.destroy();
+      reject(err);
+    };
+
+    req.on('data', (chunk) => {
+      totalBytes += chunk.length;
+      if (totalBytes > maxBytes) {
+        const err = new Error('Ukuran file melebihi batas maksimal 100 MB');
+        err.statusCode = 413;
+        fail(err);
+        req.resume();
+      }
+    });
+
+    req.on('aborted', () => {
+      const err = new Error('Proses upload dibatalkan sebelum selesai');
+      err.statusCode = 400;
+      fail(err);
+    });
+    req.on('error', fail);
+    out.on('error', fail);
+    out.on('finish', () => {
+      if (settled) return;
+      settled = true;
+      resolve(totalBytes);
+    });
+
+    req.pipe(out);
+  });
+}
+
+function checkGzipMagic(filePath) {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const header = Buffer.alloc(2);
+    const bytesRead = fs.readSync(fd, header, 0, 2, 0);
+    return bytesRead === 2 && header[0] === 0x1f && header[1] === 0x8b;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function decompressGzip(srcPath, destPath, maxExpandedBytes) {
+  return new Promise((resolve, reject) => {
+    let expandedBytes = 0;
+    let settled = false;
+    const src = fs.createReadStream(srcPath);
+    const gunzip = zlib.createGunzip();
+    const out = fs.createWriteStream(destPath, { mode: 0o600 });
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      src.destroy();
+      gunzip.destroy();
+      out.destroy();
+      reject(err);
+    };
+
+    gunzip.on('data', (chunk) => {
+      expandedBytes += chunk.length;
+      if (expandedBytes > maxExpandedBytes) {
+        const err = new Error('Ukuran file SQL hasil ekstrak melebihi batas maksimal 500 MB');
+        err.statusCode = 413;
+        fail(err);
+      }
+    });
+
+    src.on('error', fail);
+    gunzip.on('error', () => {
+      const err = new Error('File gzip rusak atau tidak dapat diekstrak');
+      err.statusCode = 400;
+      fail(err);
+    });
+    out.on('error', fail);
+    out.on('finish', () => {
+      if (settled) return;
+      settled = true;
+      resolve(expandedBytes);
+    });
+
+    src.pipe(gunzip).pipe(out);
+  });
+}
+
+async function validateSqlDump(sqlPath) {
+  const allowedMetaRe = /^\\(restrict|unrestrict)\s+[A-Za-z0-9]+$/;
+  const forbiddenSqlRe = /^(DROP\s+DATABASE|CREATE\s+DATABASE|ALTER\s+SYSTEM)\b/i;
+  const copyStartRe = /^COPY\s+.+\s+FROM\s+stdin;/i;
+  const validStartRe = /^(--\s*PostgreSQL database dump|(SET|CREATE|INSERT|COPY|ALTER|DROP|SELECT|GRANT|COMMENT)\b|\\restrict\s)/i;
+
+  let inCopyData = false;
+  let sawValidSql = false;
+  let lineNo = 0;
+
+  const rl = readline.createInterface({
+    input: fs.createReadStream(sqlPath, { encoding: 'utf8' }),
+    crlfDelay: Infinity,
+  });
+
+  try {
+    for await (const line of rl) {
+      lineNo += 1;
+      if (inCopyData) {
+        if (line === '\\.') inCopyData = false;
+        continue;
+      }
+
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+
+      if (trimmed.startsWith('\\')) {
+        if (!allowedMetaRe.test(trimmed)) {
+          const err = new Error(`Perintah psql tidak diizinkan pada baris ${lineNo}`);
+          err.statusCode = 400;
+          throw err;
+        }
+        sawValidSql = true;
+        continue;
+      }
+
+      if (forbiddenSqlRe.test(trimmed)) {
+        const err = new Error(`Perintah SQL berbahaya/tidak didukung pada baris ${lineNo}`);
+        err.statusCode = 400;
+        throw err;
+      }
+
+      if (copyStartRe.test(trimmed)) {
+        inCopyData = true;
+        sawValidSql = true;
+        continue;
+      }
+
+      if (!sawValidSql && validStartRe.test(trimmed)) {
+        sawValidSql = true;
+      }
+    }
+  } finally {
+    rl.close();
+  }
+
+  if (inCopyData) {
+    const err = new Error('File dump SQL tidak lengkap (blok COPY tidak tertutup)');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (!sawValidSql) {
+    const err = new Error('Isi file tidak dikenali sebagai dump SQL PostgreSQL yang valid');
+    err.statusCode = 400;
+    throw err;
+  }
+}
+
+function runPsqlRestore({ dbHost, dbPort, dbName, dbUser, dbPassword, sqlPath }) {
+  return new Promise((resolve, reject) => {
+    const isLocalHost = !dbHost || dbHost === 'localhost' || dbHost === '127.0.0.1';
+    const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+
+    // Pada server lokal sebagai root, jalankan psql via user postgres agar
+    // CREATE EXTENSION, COMMENT ON EXTENSION, dan OWNER TO berjalan bersih.
+    const child = (isRoot && isLocalHost)
+      ? spawn('su', ['-', 'postgres', '-c', `psql -v ON_ERROR_STOP=1 -1 -d ${dbName}`], {
+          stdio: ['pipe', 'pipe', 'pipe'],
+        })
+      : spawn('psql', ['-h', dbHost, '-p', String(dbPort), '-U', dbUser, '-d', dbName, '-v', 'ON_ERROR_STOP=1', '-1'], {
+          env: { ...process.env, PGPASSWORD: dbPassword || '' },
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+
+    let stderrBuf = '';
+    let timedOut = false;
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGTERM');
+    }, SQL_RESTORE_TIMEOUT_MS);
+
+    child.stderr.on('data', (chunk) => {
+      stderrBuf += chunk.toString('utf8');
+      if (stderrBuf.length > 4000) {
+        stderrBuf = stderrBuf.slice(-4000);
+      }
+    });
+    // Hindari crash EPIPE jika psql berhenti lebih awal karena error SQL
+    child.stdin.on('error', () => {});
+    child.stdout.resume();
+
+    const prelude = [
+      'DROP SCHEMA IF EXISTS public CASCADE;',
+      'CREATE SCHEMA public;',
+      `GRANT ALL ON SCHEMA public TO "${dbUser}";`,
+      '',
+    ].join('\n');
+
+    const sqlStream = fs.createReadStream(sqlPath);
+    sqlStream.on('error', (err) => {
+      clearTimeout(timer);
+      child.kill('SIGTERM');
+      reject(err);
+    });
+
+    child.stdin.write(prelude, 'utf8', (writeErr) => {
+      if (writeErr) {
+        sqlStream.destroy();
+        return;
+      }
+      sqlStream.pipe(child.stdin);
+    });
+
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      sqlStream.destroy();
+      reject(err);
+    });
+
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      sqlStream.destroy();
+      if (timedOut) {
+        return reject(new Error('Proses restore melebihi batas waktu 5 menit dan dibatalkan'));
+      }
+      if (code !== 0) {
+        const detail = stderrBuf.trim().split('\n').slice(-5).join(' | ');
+        return reject(new Error(detail || `psql keluar dengan kode ${code}`));
+      }
+      resolve();
+    });
+  });
+}
+
+router.post('/restore-sql', asyncHandler(async (req, res) => {
+  if (isSqlRestoreRunning) {
+    return res.status(409).json({
+      success: false,
+      message: 'Proses restore SQL lain sedang berjalan. Tunggu hingga selesai.',
+    });
+  }
+
+  const dbHost = process.env.DB_HOST || 'localhost';
+  const dbPort = parseInt(process.env.DB_PORT || '5432', 10);
+  const dbName = process.env.DB_NAME || 'radius';
+  const dbUser = process.env.DB_USER || 'radius';
+  const dbPassword = process.env.DB_PASSWORD || '';
+
+  if (!/^[a-zA-Z0-9_]+$/.test(dbName) || !/^[a-zA-Z0-9_]+$/.test(dbUser)) {
+    return res.status(500).json({
+      success: false,
+      message: 'Konfigurasi DB_NAME atau DB_USER tidak valid.',
+    });
+  }
+
+  isSqlRestoreRunning = true;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'radiusbill-restore-'));
+  const uploadPath = path.join(tmpDir, 'backup.sql.gz');
+  const sqlPath = path.join(tmpDir, 'backup.sql');
+
+  try {
+    const uploadedBytes = await receiveRawUpload(req, uploadPath, MAX_SQL_UPLOAD_BYTES);
+    if (uploadedBytes === 0) {
+      return res.status(400).json({ success: false, message: 'File backup kosong.' });
+    }
+
+    if (!checkGzipMagic(uploadPath)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Format file tidak valid. Unggah file .sql.gz atau .gz hasil pg_dump.',
+      });
+    }
+
+    const expandedBytes = await decompressGzip(uploadPath, sqlPath, MAX_SQL_EXPANDED_BYTES);
+    if (expandedBytes === 0) {
+      return res.status(400).json({ success: false, message: 'Isi file gzip kosong.' });
+    }
+
+    await validateSqlDump(sqlPath);
+    await runPsqlRestore({ dbHost, dbPort, dbName, dbUser, dbPassword, sqlPath });
+
+    // Bersihkan cache Redis setelah restore berhasil
+    const { cacheDelPattern } = require('../services/cacheService');
+    await cacheDelPattern('*');
+
+    return res.json({
+      success: true,
+      message: 'Database berhasil dipulihkan dari file .sql.gz',
+    });
+  } catch (err) {
+    console.error('[RESTORE SQL ERROR]', err);
+    const status = err.statusCode || 500;
+    return res.status(status).json({
+      success: false,
+      message: `Gagal memulihkan database: ${err.message}`,
+    });
+  } finally {
+    isSqlRestoreRunning = false;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}));
+
 // POST /api/settings/prune
 router.post('/prune', asyncHandler(async (req, res) => {
   const client = await db.getClient();

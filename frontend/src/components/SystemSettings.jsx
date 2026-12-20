@@ -39,6 +39,7 @@ export default function SystemSettings({ addNotification, voucherTemplate, setVo
   });
 
   const [restoreFile, setRestoreFile] = useState(null);
+  const [isRestoring, setIsRestoring] = useState(false);
 
   // Load from backend on mount
   useEffect(() => {
@@ -213,13 +214,56 @@ export default function SystemSettings({ addNotification, voucherTemplate, setVo
   };
 
   const handleRestore = () => {
-    if (!restoreFile) return;
-    
+    if (!restoreFile || isRestoring) return;
+
+    const lowerName = restoreFile.name.toLowerCase();
+    const isGzip = lowerName.endsWith('.gz');
+    const isJson = lowerName.endsWith('.json');
+
+    if (!isGzip && !isJson) {
+      addNotification('Format file tidak didukung. Pilih file .json, .sql.gz, atau .gz.', 'error');
+      return;
+    }
+
+    const maxBytes = 100 * 1024 * 1024;
+    if (restoreFile.size > maxBytes) {
+      addNotification('Ukuran file backup melebihi batas maksimal 100 MB.', 'error');
+      return;
+    }
+
     const confirmRestore = window.confirm(
       'APAKAH ANDA YAKIN? Proses restore akan MENGHAPUS SEMUA DATA saat ini di database billing dan RADIUS Anda dan menggantinya dengan data dari file backup!'
     );
     if (!confirmRestore) return;
-    
+
+    if (isGzip) {
+      setIsRestoring(true);
+      addNotification('Sedang mengunggah & memulihkan file .sql.gz ke server...', 'info');
+      apiFetch('/api/settings/restore-sql', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/gzip' },
+        body: restoreFile
+      })
+      .then(res => res.json())
+      .then(json => {
+        if (json.success) {
+          addNotification('Restore database (.sql.gz) berhasil! Mengatur ulang halaman...', 'success');
+          setTimeout(() => {
+            window.location.reload();
+          }, 2000);
+        } else {
+          addNotification('Restore gagal: ' + (json.message || 'Terjadi kesalahan'), 'error');
+          setIsRestoring(false);
+        }
+      })
+      .catch(err => {
+        addNotification('Restore gagal: ' + err.message, 'error');
+        setIsRestoring(false);
+      });
+      return;
+    }
+
+    setIsRestoring(true);
     addNotification('Sedang membaca file backup...', 'info');
     const reader = new FileReader();
     reader.onload = (e) => {
@@ -228,7 +272,7 @@ export default function SystemSettings({ addNotification, voucherTemplate, setVo
         if (!backupData.tables || backupData.app !== 'RadiusBill') {
           throw new Error('Format file backup tidak valid untuk RadiusBill.');
         }
-        
+
         addNotification('Sedang mengirim data restore ke server...', 'info');
         apiFetch('/api/settings/restore', {
           method: 'POST',
@@ -244,14 +288,17 @@ export default function SystemSettings({ addNotification, voucherTemplate, setVo
             }, 2000);
           } else {
             addNotification('Restore gagal: ' + json.message, 'error');
+            setIsRestoring(false);
           }
         })
         .catch(err => {
           addNotification('Restore gagal: ' + err.message, 'error');
+          setIsRestoring(false);
         });
-        
+
       } catch (err) {
         addNotification('Gagal memproses file backup: ' + err.message, 'error');
+        setIsRestoring(false);
       }
     };
     reader.readAsText(restoreFile);
@@ -695,7 +742,7 @@ export default function SystemSettings({ addNotification, voucherTemplate, setVo
                     <div className="space-y-1">
                       <h4 className="font-semibold text-[14px] text-on-surface">Restore Database (Impor)</h4>
                       <p className="text-[12px] text-on-surface-variant leading-relaxed">
-                        Pilih file cadangan JSON hasil backup untuk memulihkan seluruh data database. <br/>
+                        Pilih file cadangan <strong>.json</strong> hasil Unduh Backup atau dump PostgreSQL <strong>.sql.gz / .gz</strong> hasil auto backup untuk memulihkan seluruh data database. <br/>
                         <span className="text-error font-medium">PERINGATAN: Tindakan ini akan menghapus seluruh data yang ada saat ini dan menggantinya dengan data dari file backup!</span>
                       </p>
                     </div>
@@ -703,17 +750,18 @@ export default function SystemSettings({ addNotification, voucherTemplate, setVo
                     <div className="flex flex-col md:flex-row md:items-center gap-3 pt-2">
                       <input 
                         type="file" 
-                        accept=".json"
+                        accept=".json,.gz"
                         onChange={handleFileChange}
-                        className="text-[13px] text-on-surface-variant file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-[13px] file:font-semibold file:bg-primary/10 file:text-primary hover:file:bg-primary/20 cursor-pointer"
+                        disabled={isRestoring}
+                        className="text-[13px] text-on-surface-variant file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-[13px] file:font-semibold file:bg-primary/10 file:text-primary hover:file:bg-primary/20 cursor-pointer disabled:opacity-50"
                       />
                       <button 
                         onClick={handleRestore}
-                        disabled={!restoreFile}
-                        className={`px-5 py-2 rounded-lg transition-colors font-label-md flex items-center gap-2 self-start md:self-auto ${restoreFile ? 'bg-error hover:bg-error/10 text-on-error border border-error/20' : 'bg-surface-variant text-on-surface-variant/40 cursor-not-allowed'}`}
+                        disabled={!restoreFile || isRestoring}
+                        className={`px-5 py-2 rounded-lg transition-colors font-label-md flex items-center gap-2 self-start md:self-auto ${restoreFile && !isRestoring ? 'bg-error hover:bg-error/10 text-on-error border border-error/20' : 'bg-surface-variant text-on-surface-variant/40 cursor-not-allowed'}`}
                       >
                         <span className="material-symbols-outlined text-[18px]">upload</span>
-                        Mulai Restore
+                        {isRestoring ? 'Memulihkan...' : 'Mulai Restore'}
                       </button>
                     </div>
                   </div>
