@@ -39,6 +39,7 @@ export default function SystemSettings({ addNotification, voucherTemplate, setVo
   });
 
   const [restoreFile, setRestoreFile] = useState(null);
+  const [isDumping, setIsDumping] = useState(false);
   const [isRestoring, setIsRestoring] = useState(false);
   const [restoreProgress, setRestoreProgress] = useState(0);
   const [restoreStatusText, setRestoreStatusText] = useState('');
@@ -205,6 +206,46 @@ export default function SystemSettings({ addNotification, voucherTemplate, setVo
       })
       .catch(err => {
         addNotification('Gagal mengunduh backup: ' + err.message, 'error');
+      });
+  };
+
+  const handleDownloadDumpSql = () => {
+    if (isDumping) return;
+    setIsDumping(true);
+    addNotification('Sedang membuat full dump PostgreSQL (.sql.gz)...', 'info');
+    apiFetch('/api/settings/dump-sql')
+      .then(async res => {
+        if (!res.ok) {
+          let msg = 'Gagal membuat dump database dari server';
+          try {
+            const json = await res.json();
+            if (json.message) msg = json.message;
+          } catch { /* ignore non-JSON error body */ }
+          throw new Error(msg);
+        }
+        const disposition = res.headers.get('Content-Disposition') || '';
+        const match = disposition.match(/filename="?([^";]+)"?/i);
+        const fallback = `radius_${new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19)}.sql.gz`;
+        const filename = match ? match[1] : fallback;
+        const blob = await res.blob();
+        return { blob, filename };
+      })
+      .then(({ blob, filename }) => {
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.URL.revokeObjectURL(url);
+        addNotification(`Dump database berhasil diunduh (${filename}).`, 'success');
+      })
+      .catch(err => {
+        addNotification('Gagal mengunduh dump SQL: ' + err.message, 'error');
+      })
+      .finally(() => {
+        setIsDumping(false);
       });
   };
 
@@ -782,15 +823,27 @@ export default function SystemSettings({ addNotification, voucherTemplate, setVo
                   <div className="p-4 bg-surface-container-low border border-surface-variant rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-4">
                     <div className="space-y-1">
                       <h4 className="font-semibold text-[14px] text-on-surface">Backup Database (Ekspor)</h4>
-                      <p className="text-[12px] text-on-surface-variant leading-relaxed">Unduh salinan cadangan lengkap data aplikasi (member, voucher, router, transaksi, pengaturan, dan akun RADIUS) dalam format file JSON.</p>
+                      <p className="text-[12px] text-on-surface-variant leading-relaxed">
+                        Unduh full dump PostgreSQL <strong>.sql.gz</strong> (skema, data, sequence, &amp; trigger — direkomendasikan) atau salinan data tabel dalam format <strong>.json</strong>.
+                      </p>
                     </div>
-                    <button 
-                      onClick={handleDownloadBackup}
-                      className="px-5 py-2.5 bg-primary hover:bg-primary-container text-on-primary rounded-lg transition-colors font-label-md shadow-sm flex items-center gap-2 self-start md:self-auto"
-                    >
-                      <span className="material-symbols-outlined text-[18px]">download</span>
-                      Unduh Backup
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2 self-start md:self-auto shrink-0">
+                      <button 
+                        onClick={handleDownloadDumpSql}
+                        disabled={isDumping}
+                        className={`px-4 py-2.5 rounded-lg transition-colors font-label-md shadow-sm flex items-center gap-2 ${isDumping ? 'bg-surface-variant text-on-surface-variant/60 cursor-not-allowed' : 'bg-primary hover:bg-primary-container text-on-primary'}`}
+                      >
+                        <span className="material-symbols-outlined text-[18px]">database</span>
+                        {isDumping ? 'Membuat Dump...' : 'Unduh Dump (.sql.gz)'}
+                      </button>
+                      <button 
+                        onClick={handleDownloadBackup}
+                        className="px-4 py-2.5 bg-surface-container hover:bg-surface-variant text-on-surface border border-surface-variant rounded-lg transition-colors font-label-md flex items-center gap-2"
+                      >
+                        <span className="material-symbols-outlined text-[18px]">download</span>
+                        Backup (.json)
+                      </button>
+                    </div>
                   </div>
                   
                   {/* Restore Section */}

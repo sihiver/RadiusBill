@@ -526,6 +526,160 @@ router.post('/restore-sql', asyncHandler(async (req, res) => {
   }
 }));
 
+// GET /api/settings/dump-sql — Unduh full PostgreSQL dump (.sql.gz)
+router.get('/dump-sql', asyncHandler(async (req, res) => {
+  if (isSqlRestoreRunning) {
+    return res.status(409).json({
+      success: false,
+      message: 'Proses restore SQL sedang berjalan. Tunggu hingga selesai sebelum membuat dump.',
+    });
+  }
+
+  const dbHost = process.env.DB_HOST || 'localhost';
+  const dbPort = parseInt(process.env.DB_PORT || '5432', 10);
+  const dbName = process.env.DB_NAME || 'radius';
+  const dbUser = process.env.DB_USER || 'radius';
+  const dbPassword = process.env.DB_PASSWORD || 'radpass';
+
+  if (!/^[a-zA-Z0-9_]+$/.test(dbName) || !/^[a-zA-Z0-9_]+$/.test(dbUser)) {
+    return res.status(500).json({
+      success: false,
+      message: 'Konfigurasi DB_NAME atau DB_USER tidak valid.',
+    });
+  }
+
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const timestamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
+  const filename = `${dbName}_${timestamp}.sql.gz`;
+
+  const isLocalHost = !dbHost || dbHost === 'localhost' || dbHost === '127.0.0.1';
+  const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+
+  const child = (isRoot && isLocalHost)
+    ? spawn('su', ['-', 'postgres', '-c', `pg_dump '${dbName}'`], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+    : spawn('pg_dump', ['-h', dbHost, '-p', String(dbPort), '-U', dbUser, '-d', dbName], {
+        env: { ...process.env, PGPASSWORD: dbPassword },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+
+  const gzip = zlib.createGzip({ level: 9 });
+  let stderrBuf = '';
+  let headersSent = false;
+  let finished = false;
+
+  const sendHeadersIfNeeded = () => {
+    if (headersSent || res.headersSent) return;
+    headersSent = true;
+    res.setHeader('Content-Type', 'application/gzip');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Cache-Control', 'no-store');
+  };
+
+  const cleanup = () => {
+    clearTimeout(timer);
+    if (!child.killed && child.exitCode === null) {
+      child.kill('SIGTERM');
+    }
+  };
+
+  const timer = setTimeout(() => {
+    if (finished) return;
+    finished = true;
+    cleanup();
+    gzip.destroy();
+    if (!res.headersSent) {
+      res.status(504).json({ success: false, message: 'Proses dump melebihi batas waktu 5 menit.' });
+    } else {
+      res.destroy(new Error('Dump timeout'));
+    }
+  }, SQL_RESTORE_TIMEOUT_MS);
+
+  res.on('close', () => {
+    if (!finished) {
+      finished = true;
+      cleanup();
+      gzip.destroy();
+    }
+  });
+
+  child.stderr.on('data', (chunk) => {
+    stderrBuf += chunk.toString('utf8');
+    if (stderrBuf.length > 4000) stderrBuf = stderrBuf.slice(-4000);
+  });
+
+  child.on('error', (err) => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(timer);
+    gzip.destroy();
+    console.error('[DUMP SQL ERROR]', err);
+    if (!res.headersSent) {
+      res.status(500).json({ success: false, message: `Gagal menjalankan pg_dump: ${err.message}` });
+    } else {
+      res.destroy(err);
+    }
+  });
+
+  gzip.on('data', (chunk) => {
+    if (finished) return;
+    sendHeadersIfNeeded();
+    if (!res.write(chunk)) {
+      gzip.pause();
+      res.once('drain', () => gzip.resume());
+    }
+  });
+
+  gzip.on('error', (err) => {
+    if (finished) return;
+    finished = true;
+    cleanup();
+    console.error('[DUMP GZIP ERROR]', err);
+    if (!res.headersSent) {
+      res.status(500).json({ success: false, message: `Gagal mengompresi dump SQL: ${err.message}` });
+    } else {
+      res.destroy(err);
+    }
+  });
+
+  let gzipEnded = false;
+  let exitCode = null;
+  const finalize = () => {
+    if (finished || !gzipEnded || exitCode === null) return;
+    finished = true;
+    clearTimeout(timer);
+    if (exitCode !== 0) {
+      const detail = stderrBuf.trim().split('\n').slice(-5).join(' | ');
+      console.error('[DUMP SQL ERROR]', detail || `pg_dump exited with code ${exitCode}`);
+      if (!res.headersSent) {
+        res.status(500).json({
+          success: false,
+          message: `Gagal membuat dump database: ${detail || `pg_dump keluar dengan kode ${exitCode}`}`,
+        });
+      } else {
+        res.destroy(new Error(detail || 'pg_dump gagal'));
+      }
+      return;
+    }
+    sendHeadersIfNeeded();
+    res.end();
+  };
+
+  gzip.on('end', () => {
+    gzipEnded = true;
+    finalize();
+  });
+
+  child.on('close', (code) => {
+    exitCode = code;
+    finalize();
+  });
+
+  child.stdout.pipe(gzip);
+}));
+
 // POST /api/settings/prune
 router.post('/prune', asyncHandler(async (req, res) => {
   const client = await db.getClient();
