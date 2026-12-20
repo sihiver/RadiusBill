@@ -3,12 +3,13 @@ const express = require('express');
 const router  = express.Router();
 const db      = require('../db/pool');
 const { cacheAside, TTL } = require('../services/cacheService');
+const { getHotspotActiveCount } = require('../services/mikrotikService');
 const { asyncHandler } = require('../middleware/errorHandler');
 
 // GET /api/dashboard/stats
 router.get('/stats', asyncHandler(async (req, res) => {
   const data = await cacheAside('dashboard:stats', async () => {
-    const [vStats, mStats, rStats, sessionStats, revenueStats, trendStats] = await Promise.all([
+    const [vStats, mStats, rStats, sessionStats, revenueStats, trendStats, mtHotspot] = await Promise.all([
       // Voucher stats
       db.query(`
         SELECT
@@ -56,6 +57,8 @@ router.get('/stats', asyncHandler(async (req, res) => {
         GROUP BY TO_CHAR(created_at, 'YYYY-MM-DD'), type
         ORDER BY date ASC
       `),
+      // Live hotspot active count from MikroTik API (graceful fallback on failure)
+      getHotspotActiveCount(),
     ]);
 
     // Calculate revenue growth percentage
@@ -79,6 +82,10 @@ router.get('/stats', asyncHandler(async (req, res) => {
         growth_percentage: revGrowth
       },
       revenueTrend: trendStats.rows,
+      mikrotik: {
+        hotspot_active_online: mtHotspot.online,
+        hotspot_active_count: mtHotspot.count,
+      },
     };
   }, TTL.STATS);
 

@@ -204,13 +204,17 @@ export default function DashboardOverview({
               <span className="material-symbols-outlined">confirmation_number</span>
             </div>
             <span className="font-label-sm text-label-sm text-amber-700 bg-amber-100 px-2 py-0.5 rounded">
-              Eceran
+              {stats?.mikrotik?.hotspot_active_online ? 'MikroTik' : 'DB Fallback'}
             </span>
           </div>
           <div className="relative z-10">
             <h3 className="font-label-md text-label-md text-on-surface-variant mb-1">Voucher Hotspot Aktif</h3>
             {isSyncing ? (
               <div className="h-10 bg-surface-variant animate-pulse rounded w-1/2 mt-2"></div>
+            ) : stats?.mikrotik?.hotspot_active_online ? (
+              <p className="font-display-lg text-display-lg text-on-surface">
+                {stats.mikrotik.hotspot_active_count} <span className="font-body-md text-body-md text-on-surface-variant">aktif di MikroTik</span>
+              </p>
             ) : (
               <p className="font-display-lg text-display-lg text-on-surface">
                 {stats && stats.vouchers ? stats.vouchers.active_vouchers : activeVouchersCount} <span className="font-body-md text-body-md text-on-surface-variant">dari {stats && stats.vouchers ? (Number(stats.vouchers.active_vouchers) + Number(stats.vouchers.unused_vouchers)) : vouchers.length}</span>

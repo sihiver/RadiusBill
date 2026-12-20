@@ -476,10 +476,46 @@ async function removeHotspotBypass(username) {
   }
 }
 
+/**
+ * Fetches total active hotspot sessions directly from MikroTik API.
+ * Never throws — returns { online: false, count: null, error } on failure.
+ */
+async function getHotspotActiveCount() {
+  const config = await getMikrotikConfig();
+  if (!config.host || !config.user) {
+    return { online: false, count: null, error: 'Konfigurasi MikroTik API belum lengkap' };
+  }
+
+  const client = new RouterOSAPI({
+    host: config.host,
+    user: config.user,
+    password: config.password,
+    port: config.port,
+    timeout: 3
+  });
+  client.on('error', (err) => {
+    console.error('[MikroTik Error Event - getHotspotActiveCount]:', err.message);
+  });
+
+  let connected = false;
+  try {
+    await client.connect();
+    connected = true;
+    const active = await client.write('/ip/hotspot/active/print', ['=.proplist=.id']);
+    return { online: true, count: Array.isArray(active) ? active.length : 0 };
+  } catch (err) {
+    console.error('[MikroTik] Error fetching hotspot active count:', err.message);
+    return { online: false, count: null, error: err.message };
+  } finally {
+    if (connected) client.close();
+  }
+}
+
 module.exports = {
   getTrafficForPPPoE,
   disconnectPPPoEUser,
   setupIsolirRules,
   addHotspotBypass,
-  removeHotspotBypass
+  removeHotspotBypass,
+  getHotspotActiveCount
 };
